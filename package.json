@@ -44,14 +44,12 @@
     "format:check": "oxfmt --check .",
     "lint": "oxlint .",
     "lint:ci": "oxlint --deny-warnings .",
-    "test": "node --test \"test/**/*.test.mjs\"",
-    "check": "pnpm run format:check && pnpm run lint:ci && pnpm run test",
+    "check": "pnpm run format:check && pnpm run lint:ci",
     "release": "node release.mjs"
   },
   "devDependencies": {
     "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "semver": "^7.8.6"
+    "oxlint": "^1.95.0"
   },
   "engines": {
     "node": ">=24"

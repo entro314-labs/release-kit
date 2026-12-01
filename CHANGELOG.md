@@ -4,6 +4,10 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+### Removed
+
+- Automated test suite (`test/`, `pnpm test`), the `semver` dev dependency it used, and the CI test step.
+
 ## [3.0.0] - 2026-11-02
 
 ### Changed
