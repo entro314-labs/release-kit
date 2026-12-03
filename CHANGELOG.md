@@ -4,6 +4,13 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+### Fixed
+
+- GitHub calls go to the repository `remote` names. gh picks the repository from the
+  checkout's remotes and prefers one named `upstream`, so in a fork the release, the
+  release lookup and the `requireGreen` checks went to the repository forked from. A
+  `GH_REPO` set by the caller still wins, and preflight names the repository.
+
 ## [3.0.2] - 2026-12-03
 
 ### Fixed

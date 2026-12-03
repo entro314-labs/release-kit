@@ -352,6 +352,17 @@ function tryRead(command, args) {
 }
 
 /**
+ * `owner/repo` of a GitHub remote, or null when the remote is not on GitHub.
+ *
+ * @param {string} remoteName
+ */
+function githubRepoOf(remoteName) {
+  const url = tryRead('git', ['remote', 'get-url', remoteName])
+  const match = url && /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url)
+  return match ? `${match[1]}/${match[2]}` : null
+}
+
+/**
  * Whether a read-only command exits zero. Separate from `tryRead` because a command can
  * succeed while printing nothing, and "no output" must not read as "failed".
  */
@@ -2359,6 +2370,15 @@ if (unknownHooks.length) {
 }
 
 /**
+ * The GitHub repository `remote` points at. Left to itself, gh picks a repository from the
+ * checkout's remotes and prefers one named `upstream` — in a fork, the repository it was
+ * forked from — so releases, release lookups and check runs would go there. A GH_REPO the
+ * caller set wins.
+ */
+const githubRepo = process.env.GH_REPO || githubRepoOf(config.remote)
+if (githubRepo) process.env.GH_REPO = githubRepo
+
+/**
  * Which steps run: config provides the baseline, --only replaces it, --skip subtracts, and
  * --commit forces the step on when a steps config removed it. Unknown names are an
  * error rather than a silent no-op.
@@ -3562,7 +3582,8 @@ if (!runs('release')) {
 } else if (!succeeds('gh', ['auth', 'status'])) {
   fail('`gh` is not authenticated — run `gh auth login`')
 } else {
-  ok(`gh authenticated (${tryRead('gh', ['api', 'user', '--jq', '.login']) || 'unknown user'})`)
+  const ghUser = tryRead('gh', ['api', 'user', '--jq', '.login']) || 'unknown user'
+  ok(`gh authenticated (${ghUser})${githubRepo ? ` for ${githubRepo}` : ''}`)
   releaseExists = succeeds('gh', ['release', 'view', tag])
   if (releaseExists) note(`a GitHub release for ${tag} already exists — will skip that step`)
 }
