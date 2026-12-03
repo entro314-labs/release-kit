@@ -2339,7 +2339,10 @@ const CONFIG_SHAPES = {
   ignoreCommits: [isStringArray, 'an array of regexes'],
   verify: [isStringOrNull, 'a command, or null'],
   requireGreen: [(v) => typeof v === 'boolean', 'true or false'],
-  hooks: [(v) => isObject(v) && Object.values(v).every(isString), 'an object of command strings'],
+  hooks: [
+    (v) => isObject(v) && Object.values(v).every((c) => isString(c) || isStringArray(c)),
+    'an object of command strings or arrays of them',
+  ],
 }
 const misshapen = Object.entries(CONFIG_SHAPES)
   .filter(([key, [valid]]) => !valid(config[key]))

@@ -4,6 +4,12 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+### Fixed
+
+- A hook given as an array of commands, as the README documents, is accepted. The config
+  check refused it (`hooks must be an object of command strings`) although the hook runner
+  already ran each command in turn.
+
 ## [3.0.1] - 2026-12-03
 
 ### Removed
