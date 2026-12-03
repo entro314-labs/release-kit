@@ -4,6 +4,8 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-03
+
 ### Fixed
 
 - A hook given as an array of commands, as the README documents, is accepted. The config
@@ -933,7 +935,8 @@ All notable changes to @entro314labs/release-kit.
 - **`--sync`** to vendor the script into projects that should not depend on the registry
   they are about to publish to.
 
-[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/entro314-labs/release-kit/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/entro314-labs/release-kit/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/entro314-labs/release-kit/compare/v2.11.0...v3.0.0
 [2.11.0]: https://github.com/entro314-labs/release-kit/compare/v2.10.0...v2.11.0
