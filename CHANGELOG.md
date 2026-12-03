@@ -4,6 +4,8 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-12-03
+
 ### Fixed
 
 - GitHub calls go to the repository `remote` names. gh picks the repository from the
@@ -942,7 +944,8 @@ All notable changes to @entro314labs/release-kit.
 - **`--sync`** to vendor the script into projects that should not depend on the registry
   they are about to publish to.
 
-[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.2...HEAD
+[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.3...HEAD
+[3.0.3]: https://github.com/entro314-labs/release-kit/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/entro314-labs/release-kit/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/entro314-labs/release-kit/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/entro314-labs/release-kit/compare/v2.11.0...v3.0.0
