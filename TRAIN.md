@@ -9,16 +9,9 @@ Ships in this package as `train.mjs` — a second self-contained, `node:*`-only 
 `release.mjs`, installed as the `release-train` bin. Same design contract as release-kit:
 readable, vendorable, zero dependencies.
 
-**Status.** Discovery, graph derivation, registry-aware change detection, cascade,
-planning, whole-train preflight, execution, `seed-tags` and the train summary work, for
-both topologies: a member alone in its repository releases exactly as standalone
-release-kit would, and a member sharing its repository with others releases with
-release-kit's `--package`. Not built yet, and not claimed:
-
-- Taking `packages` from `pnpm-workspace.yaml` / `workspaces` when the config omits it (the
-  config must list them today).
-- The two per-package authentication checks in the preflight table (publish CLI and `gh`)
-  run in each package's own release-kit preflight, at that package's turn — not up front.
+The train discovers the packages listed in `train.config.json`, derives their dependency
+order, plans releases and runs preflight checks before execution. Each package checks
+its publish CLI and GitHub authentication at its own turn.
 
 ```sh
 release-train                        # plan + preflight, confirm, release (--yes: no prompt)
@@ -61,8 +54,7 @@ This split is deliberate:
 - release-kit keeps its hard refusal to release a nested package when invoked directly —
   the refusal exists because it once silently released the parent. The orchestrator is the
   one caller that knows which nested directory it means, and says so explicitly.
-- Each package keeps its own `release.config.json`. The orchestrator does not know what
-  npm, cargo or uv are; the package's own config does.
+- Each package specifies its own publish command in `release.config.json`.
 - The orchestrator stays small enough to hold to the same standard as release-kit: one
   readable file, `node:*` imports only.
 
@@ -96,9 +88,10 @@ This split is deliberate:
 
 Two topologies, one model.
 
-**Single-repo workspace (monorepo).** One git repository, packages under globs
-(`packages/*`, `src/app/*`), usually a pnpm/npm/bun workspace. One release commit for the
-whole train, one tag per released package.
+**Single-repo workspace (monorepo).** List the member directories or a trailing glob
+such as `packages/*`. Each released member gets its own release commit, tag and push in
+dependency order. A dependency range rewrite adds a separate `chore(deps)` commit
+before that member's release commit.
 
 **Meta-workspace (multi-repo).** A plain folder — not itself a git repository — containing
 sibling git repositories, each with its own remote, branch, history and (possibly) its own
@@ -138,8 +131,13 @@ dependencies, no order.
 - `id` names the package in output and on the command line; defaults to the manifest name.
 - `publish: false` keeps a package in the graph (its changes still cascade to dependents,
   its version still bumps) but skips registry publishing — for apps.
-- In a workspace with `pnpm-workspace.yaml` / `workspaces` globs, `packages` may be
-  omitted and is taken from there.
+- `packages` must be a non-empty array, even when `pnpm-workspace.yaml` or
+  `package.json` already lists workspace members. Paths are relative to the directory
+  containing the train config. Use `"."` for the root package.
+- A trailing `/*` selects immediate non-hidden subdirectories. Use an explicit path
+  for a required member or a custom `id`. A glob with a missing parent contributes
+  no members.
+
 - Everything per-package — publish command, changelog path, version files, assistant —
   lives in that package's own `release.config.json`, exactly as standalone release-kit
   reads it. The orchestrator adds nothing to it and overrides nothing in it.
@@ -151,9 +149,10 @@ dependencies, no order.
 discover → graph → detect changes → cascade → plan → preflight (whole train) → execute → report
 ```
 
-**Discover.** Resolve `packages` globs to directories, read each manifest (name, version,
-dependencies), find each package's owning repo. A membership entry whose path does not
-exist is a preflight failure, not a silent skip.
+**Discover.** The train checks each directory for `package.json`, `composer.json`,
+`pyproject.toml` and `go.mod` in that order. The first match supplies the package
+metadata. An explicit missing directory, an unrecognized manifest or a missing owning
+Git repository produces a discovery error.
 
 **Graph.** An internal dependency is a manifest dependency (`dependencies`,
 `peerDependencies`, `optionalDependencies`) whose name matches another member package.
@@ -245,8 +244,8 @@ terminal), in topo order, per package:
    release-kit releases exactly what the plan printed: bump, changelog, release commit,
    tag, push, publish, GitHub release — whatever that package's `steps` say. A member
    with `publish: false` runs with `--skip publish`; a Go member, which has no manifest
-   version, runs with `auto`; a member that shares its repository runs with `--package`
-   (below). `--assistant none` on the train is forwarded to every run.
+   version, runs with `auto`. Nested and shared members run with `--package` (below).
+   `--assistant none` on the train is forwarded to every run.
 3. If any member still to come depends on this package: poll the registry
    (`npm view name@version version`) every `registryWait.interval` seconds until the new
    version is visible or `registryWait.timeout` elapses. Registries have replication lag;
@@ -255,14 +254,15 @@ terminal), in topo order, per package:
 The first failure stops the train and prints what was released, where it stopped, and
 what never started.
 
-**Several members in one repository.** release-kit on its own releases a whole
-repository and refuses a nested package. `--package` releases the directory it runs in
-instead: that directory's `release.config.json`, manifest, changelog, `verify` and publish;
-`git log`, `git status` and the commit step limited to it (`-- .`); and tags
-`<name>@<version>` unless the package's config sets `tagPrefix`. Each member gets its own
-release commit, tag and push, one after another in topological order — release-kit's steps
-unchanged, rather than batched into one commit, which would mean reordering them. A
-member at the repository root that shares it with nested members reads every commit in the
+**Package scope.** The train passes `--package` to release-kit for every nested member,
+even if it is the only one listed, and for every member sharing a repository. For
+example, `"packages": ["sdks/react"]` scopes history, status and commits to `sdks/react`
+when it sits below the repository root. The default tag is `<name>@<version>`, using
+the manifest name. A sole root member defaults to `v<version>`. A package's `tagPrefix`
+overrides either default. If a sole nested member has only a matching root-style tag,
+set `tagPrefix` explicitly to confirm which tag history to use.
+
+A member at the repository root that shares it with nested members reads every commit in the
 repository, nested ones included. Inside a pnpm/npm workspace, internal ranges should be
 `workspace:` and the member's publish command `pnpm publish` (or its equivalent), which is
 what rewrites them into real ranges; a bare `npm publish` ships `workspace:` verbatim.
@@ -319,32 +319,17 @@ Seeding refuses, per member and without touching it, when:
 
 ## Cross-ecosystem notes
 
-The orchestrator's graph is built from npm-style manifests today. Non-npm members still
-participate:
+Only npm members contribute dependency edges. Other recognized manifests can be
+listed explicitly and release independently.
 
-- **Rust**: `Cargo.toml` versions and `cargo publish`, both already handled per package.
-  What the orchestrator would additionally need is the range rewrite: a crate depending on
-  a sibling by `path` also carries a `version` for it, and crates.io rejects a publish
-  whose path dependency has no version — so the dependent's manifest must move to the
-  dependency's new number before it publishes. release-please's `cargo-toml.ts` is the
-  worked reference: it rewrites `version` under `dependencies`, `dev-dependencies`,
-  `build-dependencies` and every `target.<cfg>` table, skipping entries with no `path`
-  (a real crates.io dependency, not a sibling) and no `version` (a path-only dependency,
-  which needs nothing). Workspace inheritance moves the problem rather than removing it:
-  `version.workspace = true` in a member points at `[workspace.package]`, which is one
-  place to rewrite instead of many. Not built in `release.mjs`, where a single package has
-  no internal ranges to rewrite and the code would have no caller.
-
-- **Go**: no manifest version; the tag is the release. release-kit already handles it
-  (`versionFile: null`). It has no npm-visible dependents, so no registry wait.
-- **Python / PHP**: `pyproject.toml` / `composer.json` versions, publish via the package's
-  own configured command; Packagist releases _are_ the pushed tag.
-- Cross-ecosystem dependency edges (a Python package tracking an npm package's version)
-  are out of scope for ordering; they version independently.
+- **Go** uses the release tag for its version (`versionFile: null`).
+- **Python and PHP** use `pyproject.toml` and `composer.json`. Configure publishing in
+  each package. Internal Composer dependencies stop discovery. Release those packages
+  separately and update their constraints and lockfiles.
+- **Rust** directories containing only `Cargo.toml` fail discovery. Release crates
+  separately. The train does not read Cargo workspace membership or rewrite crate ranges.
 
 ## CLI
-
-Two commands and four flags; modes are commands, modifiers are flags.
 
 ```sh
 train                    # plan + preflight + release everything that changed (or is pending)
