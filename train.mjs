@@ -31,7 +31,16 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -324,6 +333,19 @@ export function discover(rootDir, config) {
       )
     seen.set(member.id, member.path)
   }
+  const composer = members.filter((m) => m.ecosystem === 'php')
+  for (const member of composer) {
+    for (const dep of composer) {
+      if (
+        member !== dep &&
+        dep.name &&
+        (Object.hasOwn(member.deps, dep.name) || Object.hasOwn(member.devDeps, dep.name))
+      )
+        problems.push(
+          `${member.id}: internal Composer dependency ${dep.name} is unsupported. Release it and update composer.json and its lock separately.`,
+        )
+    }
+  }
   return { members, problems }
 }
 
@@ -337,10 +359,11 @@ export function discover(rootDir, config) {
  * published artifact) but still cascade — a devDep edge is tracked separately.
  */
 export function buildGraph(members) {
-  const byName = new Map(members.filter((m) => m.name).map((m) => [m.name, m]))
+  const npm = members.filter((m) => !m.ecosystem || m.ecosystem === 'npm')
+  const byName = new Map(npm.filter((m) => m.name).map((m) => [m.name, m]))
   const orderEdges = new Map(members.map((m) => [m.id, []]))
   const devEdges = new Map(members.map((m) => [m.id, []]))
-  for (const member of members) {
+  for (const member of npm) {
     for (const [depName, range] of Object.entries(member.deps ?? {})) {
       const dep = byName.get(depName)
       if (dep && dep.id !== member.id) orderEdges.get(member.id).push({ dep: dep.id, range })
@@ -389,13 +412,18 @@ export function topoSort(orderEdges) {
 // Tags and change detection
 // ─────────────────────────────────────────────────────────────────────────────
 
+function packageScope(member, count = 1) {
+  return member.sharesRepo || count > 1 || (member.repoRelPath && member.repoRelPath !== '.')
+}
+
 /**
  * Tag scheme: the package's own `tagPrefix` when its release.config.json sets one;
- * otherwise `v` when the repo owns exactly one member, and `<name>@` when it owns several
+ * otherwise `v` for a sole root member, and `<name>@` for nested or shared members
  * — the defaults release-kit itself tags with, standalone and under `--package`.
  */
 export function tagPatternFor(member, repoMemberCount) {
-  const prefix = member.tagPrefix ?? (repoMemberCount > 1 ? `${member.name}@` : 'v')
+  const prefix =
+    member.tagPrefix ?? (packageScope(member, repoMemberCount) ? `${member.name}@` : 'v')
   return { prefix, glob: `${prefix}*` }
 }
 
@@ -722,9 +750,9 @@ function preflight({
     const { member, next } = item
     // A member sharing its repository releases under --package, tagged `<name>@`; with no
     // name and no configured prefix release-kit would stop at this package's turn.
-    if ((repoMemberCounts.get(member.repoDir) ?? 1) > 1 && !member.name && !member.tagPrefix) {
+    if (packageScope(member) && !member.name && !member.tagPrefix) {
       failures.push(
-        `${item.id}: shares ${relative(rootDir, member.repoDir) || '.'} with other members but has no package name to tag with — set "tagPrefix" in its release.config.json`,
+        `${item.id}: uses --package but has no package name to tag with — set "tagPrefix" in its release.config.json`,
       )
     }
     // requireGreen refuses a HEAD CI has not passed. The train moves this member's HEAD
@@ -790,7 +818,12 @@ function preflight({
     for (const rewrite of item.rewrites) {
       if (
         rewrite.to &&
-        !rangeSatisfies(rewrite.to, plan.find((p) => p.id === rewrite.dep)?.next ?? '')
+        !rangeSatisfies(
+          rewrite.to,
+          plan.find((p) => p.id === rewrite.dep)?.next ??
+            members.find((m) => m.id === rewrite.dep)?.version ??
+            '',
+        )
       ) {
         failures.push(
           `${item.id}: rewritten range ${rewrite.to} for ${rewrite.dep} does not match its planned version`,
@@ -925,7 +958,11 @@ function seedTags({ members, repoMemberCounts, registry, dryRun, offline }) {
       results.push({ id, action: 'tagged', detail: `${tag} created, not pushed (--offline)` })
       continue
     }
-    const pushed = git(repoDir, ['push', 'origin', tag], { allowFailure: true })
+    const pushed = git(
+      repoDir,
+      ['push', '--no-follow-tags', 'origin', `refs/tags/${tag}:refs/tags/${tag}`],
+      { allowFailure: true },
+    )
     results.push(
       pushed === null
         ? { id, action: 'tagged', detail: `${tag} created; push failed — push it manually` }
@@ -1024,7 +1061,7 @@ const RELEASE_KIT = join(dirname(fileURLToPath(import.meta.url)), 'release.mjs')
  */
 function kitNext(member, bump) {
   const args = ['next', bump]
-  if (member.sharesRepo) args.push('--package')
+  if (packageScope(member)) args.push('--package')
   const run = spawnSync(process.execPath, [RELEASE_KIT, ...args], {
     cwd: member.dir,
     encoding: 'utf8',
@@ -1116,7 +1153,7 @@ export function rewriteManifest(text, targets, policy) {
 export function releaseArgs(item, { noAssistant = false } = {}) {
   const args = [item.next ?? 'auto', '--yes']
   // One member of several in its repository: release the directory, not the repository.
-  if (item.member.sharesRepo) args.push('--package')
+  if (packageScope(item.member)) args.push('--package')
   // `publish: false` in the train config: versioned, tagged and released, never published.
   if (!item.member.publish) args.push('--skip', 'publish')
   // `--assistant none` is the one assistant value forwarded: a whole-train kill switch.
@@ -1146,6 +1183,48 @@ function waitForRegistry(name, version, { timeout, interval }) {
   }
 }
 
+// A shipped dependency leaves no commits to seed a second plan. Retain the
+// reviewed versions and edges locally until every worker has returned success.
+export function resumePlan(saved, members, registry) {
+  const remaining = []
+  for (const [index, item] of saved.items.entries()) {
+    const member = members.find((m) => m.id === item.id)
+    if (!member || ![item.current, item.next].includes(member.version))
+      fail(`unexpected version for ${item.id} in interrupted train`)
+    const published = member.ecosystem === 'npm' && member.publish && member.name
+    const versions = registry.get(item.id)?.versions
+    if (published && !versions) fail(`cannot verify registry for ${item.id} — retry online`)
+    if (index < saved.completed) {
+      if (member.version !== item.next || (published && !versions.includes(item.next)))
+        fail(`waiting for ${item.id}@${item.next} — verify the previous release before retrying`)
+      continue
+    }
+    const rewrites = item.rewrites.filter(({ dep, from, to }) => {
+      const name = members.find((m) => m.id === dep)?.name
+      const range = member.deps?.[name]
+      if (range !== from && range !== to)
+        fail(`${item.id}: dependency ${dep} changed since confirmation`)
+      return range !== to
+    })
+    if (!item.next)
+      fail(`${item.id}: reconcile the tag-only release manually before clearing the plan`)
+    remaining.push({
+      ...item,
+      member,
+      rewrites,
+      current: member.version,
+      bump: member.version === item.next ? 'as-is' : item.bump,
+      reason: 'interrupted train',
+    })
+  }
+  return remaining
+}
+
+function saveProgress(path, state) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(state), { mode: 0o600 })
+  renameSync(`${path}.tmp`, path)
+}
+
 /**
  * Release the plan, in order. Each package: move its internal ranges onto the versions
  * just released and commit that, run release-kit, then — when a later package depends on
@@ -1154,9 +1233,12 @@ function waitForRegistry(name, version, { timeout, interval }) {
  *
  * @returns {{ released: string[], failed: string | null, reason: string | null }}
  */
-function executePlan(plan, { rangePolicy, registryWait, noAssistant, env = process.env }) {
+function executePlan(
+  plan,
+  { members, record, saved, rangePolicy, registryWait, noAssistant, env = process.env },
+) {
   const released = []
-  const nextById = new Map(plan.map((item) => [item.id, item.next]))
+  const nextById = new Map(saved.items.map((item) => [item.id, item.next]))
   const stop = (item, reason) => ({ released, failed: item.id, reason })
 
   for (const [index, item] of plan.entries()) {
@@ -1166,7 +1248,7 @@ function executePlan(plan, { rangePolicy, registryWait, noAssistant, env = proce
     const targets = new Map(
       item.rewrites
         .filter((r) => r.to)
-        .map((r) => [plan.find((p) => p.id === r.dep).member.name, nextById.get(r.dep)]),
+        .map((r) => [members.find((m) => m.id === r.dep).name, nextById.get(r.dep)]),
     )
     if (targets.size) {
       const manifestPath = join(member.dir, member.manifestFile)
@@ -1204,6 +1286,7 @@ function executePlan(plan, { rangePolicy, registryWait, noAssistant, env = proce
           }) !== null
         if (!committed)
           return stop(item, `could not commit the range rewrite in ${member.manifestFile}`)
+        record()
         console.log(`  ${subject}`)
       }
     }
@@ -1215,6 +1298,8 @@ function executePlan(plan, { rangePolicy, registryWait, noAssistant, env = proce
     })
     if (run.status !== 0) return stop(item, `release-kit exited with ${run.status ?? run.signal}`)
     released.push(item.id)
+    saved.completed++
+    record()
 
     const awaited = plan
       .slice(index + 1)
@@ -1363,9 +1448,23 @@ async function main() {
       repoMemberCounts.set(member.repoDir, (repoMemberCounts.get(member.repoDir) ?? 0) + 1)
   }
   for (const member of members) member.sharesRepo = (repoMemberCounts.get(member.repoDir) ?? 0) > 1
+  for (const member of members) {
+    if (!member.repoDir || member.tagPrefix !== null || !packageScope(member)) continue
+    if (!member.name) problems.push(`${member.id}: set tagPrefix for a nameless package`)
+    if (
+      !member.sharesRepo &&
+      member.version &&
+      !lastReleaseTag(member, 1) &&
+      git(member.repoDir, ['tag', '--list', `v${member.version}`])
+    )
+      problems.push(
+        `${member.id}: v${member.version} exists. Set tagPrefix explicitly to confirm the nested package's tag scheme.`,
+      )
+  }
   const registry = gatherRegistry(members, args.offline)
 
   if (args.command === 'seed-tags') {
+    if (problems.length) fail(problems.join('\n'))
     const results = seedTags({
       members,
       repoMemberCounts,
@@ -1388,17 +1487,61 @@ async function main() {
   for (const id of args.ids)
     if (!members.some((m) => m.id === id)) fail(`unknown package id "${id}" — see train graph`)
 
-  const plan = planReleases({
-    members,
-    orderEdges,
-    devEdges,
-    changes,
-    registry,
-    requested: args.ids,
-    all: args.all,
-    rangePolicy: config.rangePolicy,
-    resolveNext: kitNext,
-  })
+  const owner = members.find((m) => m.repoDir)
+  const key = createHash('sha256').update(resolve(configPath)).digest('hex').slice(0, 16)
+  const checkpoint =
+    owner &&
+    join(git(owner.repoDir, ['rev-parse', '--absolute-git-dir']), `release-train-${key}.json`)
+  const identity = JSON.stringify([
+    config,
+    args.ids,
+    args.all,
+    members.map((m) => [m.id, m.name, m.repoDir, m.tagPrefix, m.branch]),
+  ])
+  const heads = () =>
+    Object.fromEntries(
+      members
+        .filter((m) => m.repoDir)
+        .map((m) => [m.id, git(m.repoDir, ['rev-parse', 'HEAD'], { allowFailure: true })]),
+    )
+  const reviewedHeads = heads()
+  const prior = checkpoint && existsSync(checkpoint) ? readJson(checkpoint) : null
+  if (prior) {
+    console.log(`Interrupted train: ${checkpoint}`)
+    if (prior.identity !== identity)
+      fail('configuration or selection changed — retry the original train command')
+  }
+  const plan = prior
+    ? resumePlan(prior, members, registry)
+    : planReleases({
+        members,
+        orderEdges,
+        devEdges,
+        changes,
+        registry,
+        requested: args.ids,
+        all: args.all,
+        rangePolicy: config.rangePolicy,
+        resolveNext: kitNext,
+      })
+  if (prior) {
+    for (const member of members) {
+      const head = reviewedHeads[member.id]
+      if (prior.heads[member.id] === head) continue
+      const active = prior.items[prior.completed]
+      const worker = members.find((m) => m.id === active?.id)
+      const tag =
+        worker && tagPatternFor(worker, repoMemberCounts.get(worker.repoDir)).prefix + active.next
+      if (
+        worker?.repoDir !== member.repoDir ||
+        worker.version !== active.next ||
+        git(member.repoDir, ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`], {
+          allowFailure: true,
+        }) !== head
+      )
+        fail(`HEAD changed in ${member.path} — reconcile the interrupted train before continuing`)
+    }
+  }
   const result = preflight({
     members,
     plan,
@@ -1413,6 +1556,10 @@ async function main() {
   printPlan(plan, result)
 
   let execution = null
+  if (!args.dryRun && !result.failures.length && prior && !plan.length) {
+    if (existsSync(`${checkpoint}.lock`)) fail('another train is still executing')
+    unlinkSync(checkpoint)
+  }
   if (!args.dryRun && !result.failures.length && plan.length) {
     if (!args.yes) {
       if (!process.stdin.isTTY)
@@ -1424,11 +1571,37 @@ async function main() {
       readline.close()
       if (!/^y(es)?$/i.test(answer.trim())) fail('aborted — nothing was released')
     }
-    execution = executePlan(plan, {
-      rangePolicy: config.rangePolicy,
-      registryWait: config.registryWait,
-      noAssistant: args.noAssistant,
-    })
+    const saved = prior ?? {
+      identity,
+      completed: 0,
+      items: plan.map(({ member: _member, ...item }) => item),
+    }
+    const record = () => {
+      saved.heads = heads()
+      saveProgress(checkpoint, saved)
+    }
+    const lock = `${checkpoint}.lock`
+    writeFileSync(lock, String(process.pid), { flag: 'wx' })
+    try {
+      if (
+        JSON.stringify(reviewedHeads) !== JSON.stringify(heads()) ||
+        existsSync(checkpoint) !== !!prior ||
+        (prior && readJson(checkpoint).completed !== prior.completed)
+      )
+        throw new Error('train progress changed — re-run preflight')
+      record()
+      execution = executePlan(plan, {
+        record,
+        members,
+        saved,
+        rangePolicy: config.rangePolicy,
+        registryWait: config.registryWait,
+        noAssistant: args.noAssistant,
+      })
+      if (!execution.failed) unlinkSync(checkpoint)
+    } finally {
+      unlinkSync(lock)
+    }
     printExecution(plan, execution)
   }
 

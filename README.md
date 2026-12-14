@@ -249,7 +249,7 @@ them execute, it never reorders them.
 | `version`   | on      | Write the version into `package.json` and `versionFiles`                                           |
 | `changelog` | on      | Roll `[Unreleased]` into the version, or add drafted notes                                         |
 | `tag`       | on      | Annotated git tag carrying the release notes                                                       |
-| `push`      | on      | Push the branch and tag as one transaction (`--follow-tags --atomic`)                              |
+| `push`      | on      | Push only the branch and selected tag together (`--atomic`)                                        |
 | `publish`   | on      | Run the configured `publish` command                                                               |
 | `release`   | on      | Create the GitHub release                                                                          |
 
@@ -481,6 +481,13 @@ it stopped. There is no cleanup step, no `--resume`, and nothing to remember.
 last tag, and after a failed publish there are none — the tag it would read from is the one
 the dead run made. Rather than aborting with "no releasable commits", it finishes that
 release: same version, same tag, the steps that remain.
+
+When only GitHub creation failed, `auto` checks the current tag at HEAD against
+the authenticated release list. If the read fails, restore access before retrying
+the exact version. With `requireGreen`, a rejected push can leave a local commit
+that CI has never seen. Push just that branch (for example
+`git push --no-follow-tags origin refs/heads/main:refs/heads/main`), wait for green
+checks, then rerun the exact version. Keep `--package` for a scoped release.
 
 A relative bump is the one target that cannot be re-run as-is, because it counts from the
 version the dead run already wrote: `minor` after a dead `minor` would release `1.2.0`

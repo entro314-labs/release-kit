@@ -83,11 +83,11 @@ This split is deliberate:
    accumulate-then-abort preflight, widened to every package in the plan: all failures
    from all packages are reported in one list, and nothing is touched until the list is
    empty.
-4. **Idempotency is the resume mechanism.** Because dependencies publish before
-   dependents, an interrupted train never leaves a published package depending on an
-   unpublished version. Re-running the same command skips completed packages (release-kit
-   already skips written versions, existing tags, published versions, existing releases)
-   and continues from the first incomplete one. No state file, no `--resume`.
+4. **Recovery uses the confirmed plan.** Re-run the same command in the same checkout.
+   The train saves versions, ranges and progress under the first member’s Git directory.
+   It verifies completed npm versions before continuing and stops on uncertain registry
+   reads, changed configuration or unexpected commits. Dry runs never write progress.
+   Internal Composer edges require manual releases and constraint updates.
 5. **Independent versions.** Each package bumps by its own history. Lockstep ("global
    version") is not offered: in practice it decays into drift the moment one package needs
    a patch the others do not (observed in the wild), and it forces empty releases.
@@ -180,8 +180,8 @@ tool gets wrong by bumping past the version that never shipped.
 _The commits._ Per package: full commit messages (subjects **and** bodies, so
 `BREAKING CHANGE:` footers count) in the owning repo touching the package's path since the
 package's last release tag. Tag scheme is `<name>@<version>` per package (the
-changesets/release-please convention) when a repo owns more than one package, and plain
-`v<version>` when it owns exactly one — which keeps single-package repos identical to
+changesets/release-please convention) for nested or shared packages, and plain
+`v<version>` for a sole root package — which keeps single-package repos identical to
 standalone release-kit. A package with no release tag yet is _cold_ (see Cold start).
 
 **Cascade.** Any member that depends on a package in the release set joins the set with at
@@ -191,7 +191,7 @@ path-scoped commits; the cascade only raises "no release" to "patch", it never l
 
 **Plan.** Topological sort of the release set. Each member's next version is release-kit's
 answer, not the train's: `release-kit next auto` (or `next patch` for a cascade-only
-member) runs in the package directory — with `--package` when it shares its repository —
+member) runs in the package directory — with `--package` for a nested or shared member —
 and whatever it prints is the planned version, so the plan and the release read the same
 commits with the same rules (`Release-As`, `versioning`, `ignoreCommits`, reverts, the
 shipped-tag baseline). A member whose manifest version is pending is planned as-is; one
@@ -272,12 +272,18 @@ exactly which packages completed, so the resume story ("run it again") is verifi
 
 ## Failure and resume
 
+The file `release-train-<id>.json` is local. A fresh clone cannot infer a missed
+cascade from tags alone. Keep the original checkout until completion. If a process
+is killed, check that it stopped before removing its adjacent `.lock`. To abandon an
+interrupted plan, first reconcile all recorded targets with tags, registries and
+releases, then move the file aside. Resolve tag-only workers manually on interruption.
+
 | Died at                                                                       | State                                     | Re-run does                                                                         |
 | ----------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
 | Preflight                                                                     | Nothing mutated anywhere                  | Everything, after you fix the reported list                                         |
 | Mid-package (e.g. publish timeout)                                            | That package partially released           | release-kit's own idempotency finishes it                                           |
 | Between packages                                                              | Earlier packages fully released           | Skips them (tag exists, version published), continues                               |
-| Registry wait timeout                                                         | Dependency published, dependent untouched | Wait resumes; registry has had more time                                            |
+| Registry wait timeout                                                         | Dependency published, dependent untouched | Retry once the version is visible                                                   |
 | Between the version write and its commit (a lockfile refresh or hook failing) | That package's tree is dirty              | Preflight refuses the dirty tree; finish that package with release-kit, then re-run |
 
 A member whose `release.config.json` sets `requireGreen` is refused in preflight when the

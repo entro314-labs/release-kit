@@ -1277,19 +1277,18 @@ function refreshLockfiles(written) {
 /**
  * Push the release commit and its tag as one transaction.
  *
- * `--follow-tags` and `--atomic` answer different questions: the first decides *which*
- * refs are sent, the second decides whether they land together. With only the first, a
- * server is free to accept the branch and reject the tag — which is precisely the split
- * this step exists to prevent, leaving a release commit on the remote with no tag, or a
- * tag with no commit behind it.
+ * Name each ref explicitly, even when push.followTags is enabled locally.
+ * Atomicity keeps a rejected tag from leaving a branch-only release behind.
  *
  * Not every server implements the atomic capability, so a refusal on those grounds falls
  * back to the plain push. Nothing else does: a rejected non-fast-forward retried without
  * `--atomic` would push one ref and not the other, which is worse than failing.
  */
 function pushBranchAndTag(branchRef) {
-  const args = ['push', '--follow-tags', config.remote, branchRef]
-  const atomic = ['push', '--follow-tags', '--atomic', config.remote, branchRef]
+  const refs = [`refs/heads/${branchRef}:refs/heads/${branchRef}`]
+  if (runs('tag')) refs.push(`refs/tags/${tag}:refs/tags/${tag}`)
+  const args = ['push', '--no-follow-tags', config.remote, ...refs]
+  const atomic = ['push', '--atomic', ...args.slice(1)]
   const line = formatCommand('git', atomic)
   if (dryRun) {
     console.log(`  ${yellow('would run:')} ${line}`)
@@ -2838,6 +2837,28 @@ function versionShipped(v) {
   return answer
 }
 
+// A failed view can mean insufficient permissions, an outage or a missing
+// release. Only an authenticated, complete listing establishes absence.
+function githubReleaseExists(name, targetVersion) {
+  if (succeeds('gh', ['release', 'view', name])) return true
+  const tags = succeeds('gh', ['auth', 'status'])
+    ? tryRead('gh', [
+        'api',
+        '--paginate',
+        'repos/{owner}/{repo}/releases?per_page=100',
+        '--jq',
+        '.[].tag_name',
+      ])
+    : null
+  if (tags === null) {
+    abort(
+      `Cannot verify GitHub release ${name}. Check authentication and release visibility. ` +
+        `To finish the GitHub release after verifying the push and registry, run release-kit ${targetVersion}${packageMode ? ' --package' : ''}`,
+    )
+  }
+  return tags.split('\n').includes(name)
+}
+
 /**
  * The release that was started and never finished: the newest tag, sitting at HEAD, whose
  * version never reached the registry.
@@ -2852,7 +2873,7 @@ function versionShipped(v) {
 function unfinishedRelease() {
   const [newest] = releaseTags()
   if (!newest) return null
-  const at = tryRead('git', ['rev-list', '-n', '1', newest.name])
+  const at = tryRead('git', ['rev-list', '-n', '1', `refs/tags/${newest.name}`])
   if (!at || at !== tryRead('git', ['rev-parse', 'HEAD'])) return null
   const shipped = versionShipped(newest.version)
   if (shipped === false) return { ...newest, missing: 'the registry' }
@@ -2861,6 +2882,14 @@ function unfinishedRelease() {
   // release that died before or during the push.
   if (shipped === null && runs('push') && tagOnRemote(newest.name) === false) {
     return { ...newest, missing: config.remote }
+  }
+  if (
+    target === 'auto' &&
+    newest.version === currentVersion &&
+    runs('release') &&
+    !githubReleaseExists(newest.name, newest.version)
+  ) {
+    return { ...newest, missing: 'the GitHub release' }
   }
   return null
 }
@@ -3466,7 +3495,7 @@ if (config.requireGreen) {
   } else if (ahead !== '0') {
     fail(
       `requireGreen: HEAD is ${ahead ?? 'an unknown number of'} commit(s) ahead of ` +
-        `${upstream}, so CI has not seen it. Push it and wait for the checks.`,
+        `${upstream}, so CI has not seen it. Push it and wait for the checks. \`git push --no-follow-tags ${config.remote} refs/heads/${branch}:refs/heads/${branch}\`, then release-kit ${version}${packageMode ? ' --package' : ''}.`,
     )
   } else if (sha) {
     checkHeadIsGreen(sha)
@@ -3558,7 +3587,7 @@ if (signsSomething && signingKeys.length) {
 }
 
 const head = tryRead('git', ['rev-parse', 'HEAD'])
-const taggedCommit = tryRead('git', ['rev-list', '-n', '1', tag])
+const taggedCommit = tryRead('git', ['rev-list', '-n', '1', `refs/tags/${tag}`])
 if (!runs('tag')) {
   note('tag step not selected')
 } else if (taggedCommit && bumping) {
@@ -3584,7 +3613,7 @@ if (!runs('release')) {
 } else {
   const ghUser = tryRead('gh', ['api', 'user', '--jq', '.login']) || 'unknown user'
   ok(`gh authenticated (${ghUser})${githubRepo ? ` for ${githubRepo}` : ''}`)
-  releaseExists = succeeds('gh', ['release', 'view', tag])
+  releaseExists = githubReleaseExists(tag, version)
   if (releaseExists) note(`a GitHub release for ${tag} already exists — will skip that step`)
 }
 
@@ -3916,6 +3945,28 @@ if (notesSource === 'github') {
     }
   }
 
+  // A retry after publishing has no new commits to draft from. Reuse the
+  // reviewed annotation, excluding the signature on a signed tag.
+  if (
+    !notes &&
+    taggedCommit &&
+    taggedCommit === head &&
+    runs('release') &&
+    !releaseExists &&
+    notesSource !== 'changelog'
+  ) {
+    const ref = `refs/tags/${tag}`
+    if (tryRead('git', ['cat-file', '-t', ref]) === 'tag') {
+      const annotation = read('git', ['for-each-ref', '--format=%(contents)', ref])
+      const signature = read('git', ['for-each-ref', '--format=%(contents:signature)', ref])
+      notes =
+        signature && annotation.endsWith(signature)
+          ? annotation.slice(0, -signature.length).trimEnd()
+          : annotation
+      if (notes) ok(`reusing release notes from ${tag}`)
+    }
+  }
+
   // Generate, either because nothing was written or because a source was named.
   if (!notes) {
     // Candidates' sections are not a source for the stable release: its notes come from all
@@ -4225,7 +4276,7 @@ if (runs('tag') && !taggedCommit) {
 }
 
 if (runs('push')) {
-  step(`Push branch and tag to ${config.remote}`)
+  step(`Push branch${runs('tag') ? ' and tag' : ''} to ${config.remote}`)
   pushBranchAndTag(branch ?? 'HEAD')
 }
 
