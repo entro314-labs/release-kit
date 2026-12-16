@@ -4,6 +4,21 @@ All notable changes to @entro314labs/release-kit.
 
 ## [Unreleased]
 
+## [3.0.4] - 2026-12-16
+
+### Changed
+
+- Release trains now record the confirmed plan and progress in `release-train-<id>.json` inside the first member's Git directory. Rerunning the same command in the same checkout resumes from that plan. Before continuing, it checks that completed npm versions are published, and it stops if a registry read is uncertain, the configuration or package selection has changed, or a dependency range changed after confirmation. Dry runs do not write progress. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- In a release train, a package outside its repository root now releases with `--package` and is tagged `<name>@<version>`, the same as packages that share a repository. Only a single package at the repository root keeps plain `v<version>` tags. If a nested package has no release tag yet and a `v<version>` tag exists, the train stops until you set `tagPrefix` in its `release.config.json`. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- Release trains now refuse internal Composer dependencies between members. Release those packages and update `composer.json` and its lock file separately. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- `TRAIN.md` explains train membership, package scope and release commits more clearly. ([5c73293](https://github.com/entro314-labs/release-kit/commit/5c73293))
+### Fixed
+
+- The push step sends only the release branch and the selected release tag, as one atomic push, even when `push.followTags` is enabled. Other local tags stay local. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- `auto` resumes a release when only the GitHub release is missing for the tag at HEAD. It checks the authenticated release list, stops with the exact retry command if it cannot confirm whether the release exists, and reuses the notes from the existing tag annotation, without the signature. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- When `requireGreen` refuses a HEAD that CI has not seen, the message now gives the exact command to push only the branch and the release command to rerun afterward. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+- `train seed-tags` pushes only the tag it created and stops on package discovery problems. ([eabe799](https://github.com/entro314-labs/release-kit/commit/eabe799))
+
 ## [3.0.3] - 2026-12-03
 
 ### Fixed
@@ -944,7 +959,8 @@ All notable changes to @entro314labs/release-kit.
 - **`--sync`** to vendor the script into projects that should not depend on the registry
   they are about to publish to.
 
-[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.3...HEAD
+[Unreleased]: https://github.com/entro314-labs/release-kit/compare/v3.0.4...HEAD
+[3.0.4]: https://github.com/entro314-labs/release-kit/compare/v3.0.3...v3.0.4
 [3.0.3]: https://github.com/entro314-labs/release-kit/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/entro314-labs/release-kit/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/entro314-labs/release-kit/compare/v3.0.0...v3.0.1
